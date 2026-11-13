@@ -1,0 +1,167 @@
+\documentclass[a4paper, 12pt, english]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{subfig}
+\usepackage[colorinlistoftodos]{todonotes}
+\usepackage{multicol}
+\usepackage{indentfirst}
+\usepackage{verbatim}
+\usepackage{textcomp}
+\usepackage{gensymb}
+\usepackage{hyperref}
+\usepackage{algorithm}
+\usepackage[noend]{algpseudocode}
+\usepackage{algorithmicx}
+\usepackage{listingsutf8}
+\usepackage{fancyhdr}
+\definecolor{lightgray}{rgb}{.93,.94,.95}
+
+\usepackage[T1]{fontenc}
+\usepackage[scaled=0.85]{beramono}
+\usepackage{listings}
+
+\lstset{frameshape={RYR}{Y}{Y}{RYR},language=SQL,morekeywords={PREFIX,java,rdf,rdfs,url} extendedchars,
+backgroundcolor=\color{lightgray},
+showstringspaces=false, literate=%
+		{'}{{'}}1 %permet l'écriture d'une apostrophe
+		{é}{{\'e}}1
+		{à}{{\`a}}1
+		{ç}{{\c{c}}}1
+		{œ}{{\oe}}1
+		{ù}{{\`u}}1
+		{É}{{\'E}}1
+		{È}{{\`E}}1
+		{À}{{\`A}}1
+		{Ç}{{\c{C}}}1
+		{Œ}{{\OE}}1
+		{Ê}{{\^E}}1
+		{ê}{{\^e}}1
+		{î}{{\^i}}1
+		{ô}{{\^o}}1
+		{è}{{\`e}}1}
+
+
+\usepackage{lineno}
+\usepackage{float}
+\usepackage{color}
+\usepackage{lineno,hyperref}
+\usepackage{ulem}
+\setlength{\parindent}{0mm}
+\usepackage{relsize}
+
+\usepackage{lipsum}% http://ctan.org/pkg/lipsum
+\usepackage{xcolor}% http://ctan.org/pkg/xcolor
+\usepackage{xparse}% http://ctan.org/pkg/xparse
+\NewDocumentCommand{\myrule}{O{1pt} O{2pt} O{black}}{%
+  \par\nobreak % don't break a page here
+  \kern\the\prevdepth % don't take into account the depth of the preceding line
+  \kern#2 % space before the rule
+  {\color{#3}\hrule height #1 width\hsize} % the rule
+  \kern#2 % space after the rule
+  \nointerlineskip % no additional space after the rule
+}
+\usepackage[section]{placeins}
+
+\usepackage{booktabs}
+\usepackage{colortbl}%
+   \newcommand{\myrowcolour}{\rowcolor[gray]{0.925}}
+   
+%\usepackage[obeyspaces]{url}
+\usepackage{etoolbox}
+%\usepackage[colorlinks,citecolor=black,urlcolor=blue,bookmarks=false,hypertexnames=true]{hyperref} 
+%%\\\\\\\\\\\\\\\\\\\\\\\
+\usepackage{listings}
+%\\\\\\\\\\\\\\\\\\\\\\\\\\
+
+\usepackage{geometry}
+\geometry{
+	paper=a4paper, % Change to letterpaper for US letter
+	inner=3cm, % Inner margin
+	outer=3cm, % Outer margin
+	bindingoffset=.5cm, % Binding offset
+	top=2cm, % Top margin
+	bottom=2cm, % Bottom margin
+	%showframe, % Uncomment to show how the type block is set on the page
+}
+
+\setlength{\headheight}{17.2pt}
+\pagestyle{fancy}
+\renewcommand\footrulewidth{1pt}
+\usepackage{listings}
+\usepackage{color}
+%*******************************************************************************%
+\lhead{INF8250AE Reinforcement Learning}
+\rhead{Automne 2026}
+
+\newcommand{\grando}[1]{O\mathopen{}\left(#1\right)}
+\renewcommand{\thesubsection}{\arabic{subsection}}
+
+
+%************************************START**************************************%
+%*******************************************************************************%
+\begin{document}
+
+
+
+%*****************************TITLE PAGE*******************************%
+\begin{titlepage}
+\begin{center}
+\textbf{\LARGE \'Ecole Polytechnique de Montr\'eal}\\[0.5cm] 
+\textbf{\large D\'epartement de g\'enie informatique et g\'enie logiciel}\\[0.2cm]
+\vspace{20pt}
+\begin{figure}
+ 	\begin{center}	\includegraphics[width=90mm,scale=1.0]{./images/poly.png}
+	\end{center}
+\end{figure}
+
+\par
+\vspace{20pt}
+\vspace{15pt}
+\myrule[1pt][7pt]
+\textbf{\LARGE  Project}\\
+\vspace{7pt}
+\textbf{Proposal}\\
+\vspace{6pt}
+\textbf{\large }\\
+\myrule[1pt][7pt]
+
+\vspace{25pt}
+
+{\bfseries Antoine Beaunoyer} XXXXXXX\\*[8pt]
+{\bfseries Alexis Hirab} XXXXXXX\\*[8pt]
+{\bfseries Souhayl Sejjari} XXXXXXX\\*[8pt]
+{\bfseries Cedric Andy Vaval} 2301928\\*[8pt]
+
+\vspace{45pt}
+
+\end{center}
+
+\par
+\vfill
+
+\end{titlepage}
+
+
+
+
+
+%********************************%
+%***********  TOC  ************%
+%********************************%
+\tableofcontents
+
+
+
+%**********************************************************************
+\newpage
+\section{The problem}
+\section{Summary of prior work}
+\section{Intentions and objectives}
+
+
+
+
+
+\end{document}
