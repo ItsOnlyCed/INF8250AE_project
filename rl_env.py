@@ -25,6 +25,50 @@ from gymnasium.envs.toy_text.utils import categorical_sample
 import numpy as np
 
 
+def _build_aisle_layout(
+    num_aisles: int,
+    aisle_length: int,
+    shelf_locations: tuple[tuple[int, int], ...] | None = None,
+) -> tuple[
+    int,
+    int,
+    tuple[tuple[int, int], ...],
+    tuple[tuple[tuple[int, int], tuple[int, int]], ...],
+    tuple[tuple[int, int], ...],
+]:
+    """Generate grid dimensions, wall edges, and rack cells for ``num_aisles`` 4-cell-wide aisles."""
+    if num_aisles < 1 or aisle_length < 1:
+        raise ValueError("num_aisles and aisle_length must be >= 1.")
+
+    grid_rows = aisle_length + 3
+    grid_cols = 4 * num_aisles
+    aisle_rows = range(2, 2 + aisle_length)
+
+    if shelf_locations is None:
+        if num_aisles == 2 and aisle_length == 4:
+            shelves: tuple[tuple[int, int], ...] = ((2, 0), (4, 4))
+        elif num_aisles == 1:
+            shelves = ((2, 0), (2 + aisle_length - 1, 3))
+        else:
+            shelves = tuple(
+                (2 + (a * 2) % aisle_length, a * 4) for a in range(num_aisles)
+            )
+    else:
+        shelves = tuple(tuple(loc) for loc in shelf_locations)
+
+    wall_edges = tuple(
+        ((r, a * 4 + 3), (r, a * 4 + 4))
+        for a in range(num_aisles - 1)
+        for r in aisle_rows
+    )
+    outer_cols = tuple(col for a in range(num_aisles) for col in (a * 4, a * 4 + 3))
+    shelf_set = set(shelves)
+    rack_cells = tuple(
+        (r, c) for r in aisle_rows for c in outer_cols if (r, c) not in shelf_set
+    )
+    return grid_rows, grid_cols, shelves, wall_edges, rack_cells
+
+
 class WarehouseRestockEnv(Env):
     """Gymnasium environment for warehouse shelf restocking optimization.
 
@@ -46,24 +90,26 @@ class WarehouseRestockEnv(Env):
     """
 
     metadata = {
-        "render_modes": ["human", "ansi"],
+        "render_modes": ["human", "ansi", "rgb_array"],
         "render_fps": 4,
     }
 
     def __init__(
         self,
         render_mode: str | None = None,
-        grid_rows: int = 3,
-        grid_cols: int = 4,
+        grid_rows: int = 7,
+        grid_cols: int = 8,
         num_pallets: int = 2,
         pallet_capacity: int = 2,
-        shelf_locations: tuple[tuple[int, int], ...] = ((1, 3), (2, 2)),
+        shelf_locations: tuple[tuple[int, int], ...] = ((2, 0), (4, 4)),
         shelf_capacities: tuple[int, ...] | None = None,
         total_boxes: int = 3,
         box_distribution: tuple[float, ...] | None = None,
         noise_prob: float = 0.0,
         noise_magnitude: int = 1,
         obstacles: tuple[tuple[int, int], ...] = (),
+        wall_edges: tuple[tuple[tuple[int, int], tuple[int, int]], ...] | None = None,
+        rack_cells: tuple[tuple[int, int], ...] | None = None,
         max_steps: int | None = 200,
         travel_penalty: float = -1.0,
         empty_pallet_penalty: float = -0.5,
@@ -96,8 +142,30 @@ class WarehouseRestockEnv(Env):
         self.num_pallets = int(num_pallets)
         self.pallet_capacity = int(pallet_capacity)
         self.shelf_locations = tuple(tuple(loc) for loc in shelf_locations)
+        self.shelf_set = frozenset(self.shelf_locations)
         self.num_shelves = len(self.shelf_locations)
         self.obstacles = frozenset(tuple(obs) for obs in obstacles)
+        is_default_layout = (
+            self.grid_rows == 7
+            and self.grid_cols == 8
+            and self.shelf_locations == ((2, 0), (4, 4))
+        )
+        default_edges: tuple[tuple[tuple[int, int], tuple[int, int]], ...] = ()
+        default_racks: tuple[tuple[int, int], ...] = ()
+        if is_default_layout:
+            _, _, _, default_edges, default_racks = _build_aisle_layout(
+                2, 4, self.shelf_locations
+            )
+
+        raw_edges = default_edges if wall_edges is None else wall_edges
+        canonical_edges: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+        for a, b in raw_edges:
+            ca, cb = tuple(a), tuple(b)
+            canonical_edges.add((ca, cb) if ca <= cb else (cb, ca))
+        self.wall_edges = frozenset(canonical_edges)
+
+        raw_racks = default_racks if rack_cells is None else rack_cells
+        self.rack_cells = frozenset(tuple(rc) for rc in raw_racks) - self.shelf_set
 
         for loc in self.shelf_locations:
             if not (0 <= loc[0] < self.grid_rows and 0 <= loc[1] < self.grid_cols):
@@ -215,7 +283,10 @@ class WarehouseRestockEnv(Env):
         self.s: int = self.initial_states[0][1]
         self.lastaction: int | None = None
         self.step_count: int = 0
+        self._episode_reward: float = 0.0
         self.episode_metrics: dict[str, Any] = {}
+        self._visualizer: Any = None
+        self._headless_fallback: bool = False
 
     def _enumerate_pallet_configs(self) -> list[tuple[int, ...]]:
         """Enumerate all valid box-count tuples for a single pallet."""
@@ -283,17 +354,42 @@ class WarehouseRestockEnv(Env):
         shelf_stocks = tuple(parts[p_end + 2 :])
         return row, col, carrying, pallet_idxs, current_box, boxes_remaining, shelf_stocks
 
+    def _has_wall_between(self, a: tuple[int, int], b: tuple[int, int]) -> bool:
+        edge = (a, b) if a <= b else (b, a)
+        return edge in self.wall_edges
+
     def _move_cell(self, row: int, col: int, dr: int, dc: int, steps: int = 1) -> tuple[int, int]:
-        """Move up to ``steps`` cells in direction ``(dr, dc)``, stopping at walls/obstacles."""
+        """Move up to ``steps`` cells in direction ``(dr, dc)``, stopping at walls/obstacles/shelves."""
         r, c = row, col
         for _ in range(steps):
             nr, nc = r + dr, c + dc
             if not (0 <= nr < self.grid_rows and 0 <= nc < self.grid_cols):
                 break
-            if (nr, nc) in self.obstacles:
+            if (
+                (nr, nc) in self.obstacles
+                or (nr, nc) in self.shelf_set
+                or (nr, nc) in self.rack_cells
+                or self._has_wall_between((r, c), (nr, nc))
+            ):
                 break
             r, c = nr, nc
         return r, c
+
+    def _find_adjacent_restock_shelf(
+        self,
+        row: int,
+        col: int,
+        counts: tuple[int, ...] | list[int],
+        shelf_stocks: tuple[int, ...],
+    ) -> int | None:
+        """Return index of an orthogonally adjacent shelf (not across a wall) that can accept a box."""
+        for s_idx, (sr, sc) in enumerate(self.shelf_locations):
+            if abs(row - sr) + abs(col - sc) == 1 and not self._has_wall_between(
+                (row, col), (sr, sc)
+            ):
+                if counts[s_idx] > 0 and shelf_stocks[s_idx] < self.shelf_capacities[s_idx]:
+                    return s_idx
+        return None
 
     def _compute_transitions(
         self, state: int, action: int
@@ -426,14 +522,14 @@ class WarehouseRestockEnv(Env):
             )
             return [(1.0, ns, 0.0, False)]
 
-        # Restock action: place one matching box onto current shelf
+        # Restock action: place one matching box onto an adjacent shelf
         if action == self.ACTION_RESTOCK:
-            if carrying == -1 or (row, col) not in self.shelf_locations:
+            if carrying == -1:
                 return [(1.0, state, self.stocking_penalty, False)]
 
-            s_idx = self.shelf_locations.index((row, col))
             counts = list(self.pallet_configs[pallet_idxs[carrying]])
-            if counts[s_idx] <= 0 or shelf_stocks[s_idx] >= self.shelf_capacities[s_idx]:
+            s_idx = self._find_adjacent_restock_shelf(row, col, counts, shelf_stocks)
+            if s_idx is None:
                 return [(1.0, state, self.stocking_penalty, False)]
 
             counts[s_idx] -= 1
@@ -539,11 +635,9 @@ class WarehouseRestockEnv(Env):
                 mask[self.ACTION_EAST] = 1
             if self._move_cell(row, col, 0, -1) != (row, col):
                 mask[self.ACTION_WEST] = 1
-            if (row, col) in self.shelf_locations:
-                s_idx = self.shelf_locations.index((row, col))
-                counts = self.pallet_configs[pallet_idxs[carrying]]
-                if counts[s_idx] > 0 and shelf_stocks[s_idx] < self.shelf_capacities[s_idx]:
-                    mask[self.ACTION_RESTOCK] = 1
+            counts = self.pallet_configs[pallet_idxs[carrying]]
+            if self._find_adjacent_restock_shelf(row, col, counts, shelf_stocks) is not None:
+                mask[self.ACTION_RESTOCK] = 1
             if (row, col) == self.dock_pos:
                 mask[self.ACTION_DOCK] = 1
 
@@ -578,6 +672,7 @@ class WarehouseRestockEnv(Env):
         self.s = self.initial_states[idx][1]
         self.lastaction = None
         self.step_count = 0
+        self._episode_reward = 0.0
         self.episode_metrics = {
             "travel_steps": 0,
             "empty_pallet_steps": 0,
@@ -631,6 +726,7 @@ class WarehouseRestockEnv(Env):
         self.s = next_state
         self.lastaction = action
         self.step_count += 1
+        self._episode_reward += float(reward)
         truncated = (
             self.max_steps is not None
             and self.step_count >= self.max_steps
@@ -671,14 +767,48 @@ class WarehouseRestockEnv(Env):
             return "Lookup"
         return f"Unknown({action})"
 
-    def render(self) -> str | None:
+    def _get_visualizer(self) -> Any:
+        if self._visualizer is None:
+            from rl_visualizer import WarehouseVisualizer
+
+            self._visualizer = WarehouseVisualizer(fps=self.metadata["render_fps"])
+        return self._visualizer
+
+    def render(self) -> str | np.ndarray | None:
         if self.render_mode is None:
             return None
-        text = self._render_text()
+        if self.render_mode == "ansi":
+            return self._render_text()
+        if self.render_mode == "rgb_array":
+            return self._get_visualizer().render_rgb_array(
+                self, total_reward=self._episode_reward
+            )
         if self.render_mode == "human":
-            print(text)
+            if self._headless_fallback:
+                print(self._render_text())
+                return None
+            try:
+                self._get_visualizer().render(
+                    self, total_reward=self._episode_reward
+                )
+            except Exception as exc:
+                import pygame
+
+                if isinstance(exc, pygame.error):
+                    gym.logger.warn(
+                        f"Pygame display unavailable ({exc}); falling back to text rendering."
+                    )
+                    self._headless_fallback = True
+                    print(self._render_text())
+                else:
+                    raise
             return None
-        return text
+        raise ValueError(f"Unsupported render_mode: {self.render_mode}")
+
+    def close(self) -> None:
+        if self._visualizer is not None:
+            self._visualizer.close()
+            self._visualizer = None
 
     def _render_text(self) -> str:
         outfile = StringIO()
@@ -697,6 +827,8 @@ class WarehouseRestockEnv(Env):
                     ch = f"S{s_idx}"[1] if self.num_shelves <= 10 else "S"
                 elif (r, c) in self.obstacles:
                     ch = "#"
+                elif (r, c) in self.rack_cells:
+                    ch = "S"
                 else:
                     ch = "."
                 if (r, c) == (row, col):
@@ -704,7 +836,7 @@ class WarehouseRestockEnv(Env):
                     ch = utils.colorize(ch, color, highlight=True)
                 line.append(ch)
                 if c < self.grid_cols - 1:
-                    line.append(" ")
+                    line.append("|" if self._has_wall_between((r, c), (r, c + 1)) else " ")
             line.append("|")
             area = " [STAGING]" if r == 0 else " [STORE]"
             outfile.write("".join(line) + area + "\n")
@@ -722,3 +854,33 @@ class WarehouseRestockEnv(Env):
             outfile.write(f"Last action: {self.action_name(self.lastaction)}\n")
         with closing(outfile):
             return outfile.getvalue()
+
+    @classmethod
+    def from_aisles(
+        cls,
+        num_aisles: int = 2,
+        aisle_length: int = 4,
+        shelf_locations: tuple[tuple[int, int], ...] | None = None,
+        **kwargs: Any,
+    ) -> WarehouseRestockEnv:
+        """Create a warehouse environment with ``num_aisles`` 4-cell-wide aisles.
+
+        Each aisle is ``aisle_length`` cells long and 4 columns wide
+        (``[Shelf, Lane, Lane, Shelf]``), separated by ``wall_edges`` and
+        connected by front (row 1) and back cross-aisles. Any extra keyword
+        arguments (e.g. ``obstacles``, ``render_mode``, ``build_transitions``)
+        are forwarded to :class:`WarehouseRestockEnv`.
+        """
+        grid_rows, grid_cols, shelves, wall_edges, rack_cells = _build_aisle_layout(
+            num_aisles=num_aisles,
+            aisle_length=aisle_length,
+            shelf_locations=shelf_locations,
+        )
+        return cls(
+            grid_rows=grid_rows,
+            grid_cols=grid_cols,
+            shelf_locations=shelves,
+            wall_edges=wall_edges,
+            rack_cells=rack_cells,
+            **kwargs,
+        )
