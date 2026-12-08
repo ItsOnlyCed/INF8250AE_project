@@ -8,3 +8,4 @@ __pycache__/
 *.toc
 *.pdf
 *.txt
+.DS_Store
