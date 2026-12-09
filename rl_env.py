@@ -109,6 +109,9 @@ class WarehouseRestockEnv(Env):
         noise_magnitude: int = 1,
         obstacles: tuple[tuple[int, int], ...] = (),
         dynamic_obstacle_prob: float = 0.0,
+        box_arrival_prob: float = 1.0,
+        delay_penalty: float = -0.1,
+        partial_observability: bool = False,
         wall_edges: tuple[tuple[tuple[int, int], tuple[int, int]], ...] | None = None,
         rack_cells: tuple[tuple[int, int], ...] | None = None,
         max_steps: int | None = 200,
@@ -134,6 +137,8 @@ class WarehouseRestockEnv(Env):
             raise ValueError("noise_prob must be in [0.0, 1.0].")
         if not (0.0 <= dynamic_obstacle_prob <= 1.0):
             raise ValueError("dynamic_obstacle_prob must be in [0.0, 1.0].")
+        if not (0.0 < box_arrival_prob <= 1.0):
+            raise ValueError("box_arrival_prob must be in (0.0, 1.0].")
         if noise_magnitude < 1:
             raise ValueError("noise_magnitude must be >= 1.")
 
@@ -242,6 +247,9 @@ class WarehouseRestockEnv(Env):
         self.noise_prob = float(noise_prob)
         self.noise_magnitude = int(noise_magnitude)
         self.dynamic_obstacle_prob = float(dynamic_obstacle_prob)
+        self.box_arrival_prob = float(box_arrival_prob)
+        self.delay_penalty = float(delay_penalty)
+        self.partial_observability = bool(partial_observability)
         self.max_steps = max_steps
 
         # Reward configuration
@@ -317,7 +325,18 @@ class WarehouseRestockEnv(Env):
         self.num_states = int(np.prod(self._radices))
 
         self.action_space = spaces.Discrete(self.num_actions)
-        self.observation_space = spaces.Discrete(self.num_states)
+        if self.partial_observability:
+            self._obs_radices = (
+                [self.num_cells, self.num_pallets + 1, self.num_pallet_configs + 1]
+                + [self.num_shelves + 2, self.total_boxes]
+                + [cap + 1 for cap in self.shelf_capacities]
+                + ([self._dyn_absent_idx + 1] if self.dynamic_obstacle_prob > 0.0 else [])
+            )
+            self.num_obs = int(np.prod(self._obs_radices))
+        else:
+            self._obs_radices = list(self._radices)
+            self.num_obs = self.num_states
+        self.observation_space = spaces.Discrete(self.num_obs)
 
         # Initial state distribution (over valid initial states)
         self.initial_states: list[tuple[float, int]] = []
@@ -345,6 +364,8 @@ class WarehouseRestockEnv(Env):
         self.lastaction: int | None = None
         self.step_count: int = 0
         self._episode_reward: float = 0.0
+        self._revealed_box: bool = False
+        self._revealed_pallet: bool = False
         self.episode_metrics: dict[str, Any] = {}
         self._visualizer: Any = None
         self._headless_fallback: bool = False
@@ -564,7 +585,11 @@ class WarehouseRestockEnv(Env):
             shelf_stocks,
             dyn_cell,
         )
-        if self.dynamic_obstacle_prob <= 0.0:
+        if (
+            self.dynamic_obstacle_prob <= 0.0
+            and self.box_arrival_prob >= 1.0
+            and self.delay_penalty == 0.0
+        ):
             return base
 
         merged: dict[tuple[int, float, bool], float] = {}
@@ -573,13 +598,45 @@ class WarehouseRestockEnv(Env):
                 key = (ns, reward, True)
                 merged[key] = merged.get(key, 0.0) + prob
                 continue
+
             nr, nc, ncarry, npal, nbox, nrem, nshelves, _ = self._decode_full(ns)
-            for d_prob, next_dyn in self._dyn_next_outcomes(dyn_obs_idx, (nr, nc)):
-                full_ns = self.encode(
-                    nr, nc, ncarry, npal, nbox, nrem, nshelves, dyn_obs_idx=next_dyn
-                )
-                key = (full_ns, reward, False)
-                merged[key] = merged.get(key, 0.0) + prob * d_prob
+            step_reward = reward
+            if self.delay_penalty != 0.0:
+                undelivered = self.total_boxes - sum(nshelves)
+                step_reward += self.delay_penalty * undelivered
+
+            # Box arrival transitions when dock is empty and boxes remain
+            if nbox == self.num_shelves and nrem > 0:
+                box_outcomes: list[tuple[float, int, int]] = []
+                if self.box_arrival_prob < 1.0:
+                    box_outcomes.append((1.0 - self.box_arrival_prob, nbox, nrem))
+                for next_box, b_prob in enumerate(self.box_distribution):
+                    if b_prob > 0.0:
+                        box_outcomes.append(
+                            (self.box_arrival_prob * b_prob, next_box, nrem - 1)
+                        )
+            else:
+                box_outcomes = [(1.0, nbox, nrem)]
+
+            if self.dynamic_obstacle_prob > 0.0:
+                dyn_outcomes = self._dyn_next_outcomes(dyn_obs_idx, (nr, nc))
+            else:
+                dyn_outcomes = [(1.0, dyn_obs_idx)]
+
+            for b_prob, next_box, next_rem in box_outcomes:
+                for d_prob, next_dyn in dyn_outcomes:
+                    full_ns = self.encode(
+                        nr,
+                        nc,
+                        ncarry,
+                        npal,
+                        next_box,
+                        next_rem,
+                        nshelves,
+                        dyn_obs_idx=next_dyn,
+                    )
+                    key = (full_ns, step_reward, False)
+                    merged[key] = merged.get(key, 0.0) + prob * b_prob * d_prob
         return [(p, ns, r, term) for (ns, r, term), p in merged.items()]
 
     def _compute_base_transitions(
@@ -684,6 +741,17 @@ class WarehouseRestockEnv(Env):
             new_pallet_tuple = tuple(new_pallet_idxs)
 
             if boxes_remaining > 0:
+                if self.box_arrival_prob < 1.0:
+                    ns = self.encode(
+                        row,
+                        col,
+                        carrying,
+                        new_pallet_tuple,
+                        self.num_shelves,
+                        boxes_remaining,
+                        shelf_stocks,
+                    )
+                    return [(1.0, ns, 0.0, False)]
                 transitions: list[tuple[float, int, float, bool]] = []
                 for next_box, prob in enumerate(self.box_distribution):
                     if prob > 0.0:
@@ -849,20 +917,72 @@ class WarehouseRestockEnv(Env):
         mask[self.ACTION_LOOKUP] = 1
         return mask
 
+    def _get_obs(self) -> int:
+        """Return observation integer (hides unrevealed box/pallet when partial_observability=True)."""
+        if not self.partial_observability:
+            return int(self.s)
+        (
+            row,
+            col,
+            carrying,
+            pallet_idxs,
+            current_box,
+            boxes_rem,
+            shelf_stocks,
+            dyn_obs_idx,
+        ) = self._decode_full(self.s)
+        pos_idx = row * self.grid_cols + col
+        carrying_idx = carrying + 1
+        vis_pallet = (
+            pallet_idxs[carrying]
+            if (carrying != -1 and self._revealed_pallet)
+            else self.num_pallet_configs
+        )
+        vis_box = (
+            current_box
+            if (current_box >= self.num_shelves or self._revealed_box)
+            else (self.num_shelves + 1)
+        )
+        values = (
+            [pos_idx, carrying_idx, vis_pallet, vis_box, boxes_rem]
+            + list(shelf_stocks)
+            + ([dyn_obs_idx] if self.dynamic_obstacle_prob > 0.0 else [])
+        )
+        code = 0
+        for val, radix in zip(values, self._obs_radices):
+            code = code * radix + val
+        return int(code)
+
     def _build_info(self, state: int, prob: float = 1.0) -> dict[str, Any]:
         row, col, carrying, pallet_idxs, current_box, boxes_rem, shelf_stocks = (
             self.decode(state)
         )
+        if self.partial_observability:
+            vis_box = (
+                None
+                if (current_box >= self.num_shelves or not self._revealed_box)
+                else current_box
+            )
+            vis_pallets: Any = (
+                self.pallet_configs[pallet_idxs[carrying]]
+                if (carrying != -1 and self._revealed_pallet)
+                else None
+            )
+        else:
+            vis_box = None if current_box >= self.num_shelves else current_box
+            vis_pallets = [self.pallet_configs[idx] for idx in pallet_idxs]
         return {
             "prob": prob,
             "action_mask": self.action_mask(state),
             "position": (row, col),
             "carrying_pallet": carrying,
-            "pallet_contents": [self.pallet_configs[idx] for idx in pallet_idxs],
-            "current_box": None if current_box >= self.num_shelves else current_box,
+            "pallet_contents": vis_pallets,
+            "current_box": vis_box,
             "boxes_remaining": boxes_rem,
             "shelf_stocks": shelf_stocks,
             "dynamic_obstacle": self.dynamic_obstacle_pos(state),
+            "box_revealed": True if not self.partial_observability else self._revealed_box,
+            "pallet_revealed": True if not self.partial_observability else self._revealed_pallet,
             "metrics": dict(self.episode_metrics),
         }
 
@@ -879,6 +999,8 @@ class WarehouseRestockEnv(Env):
         self.lastaction = None
         self.step_count = 0
         self._episode_reward = 0.0
+        self._revealed_box = False
+        self._revealed_pallet = False
         self.episode_metrics = {
             "travel_steps": 0,
             "empty_pallet_steps": 0,
@@ -891,7 +1013,7 @@ class WarehouseRestockEnv(Env):
 
         if self.render_mode == "human":
             self.render()
-        return int(self.s), self._build_info(self.s, prob=1.0)
+        return self._get_obs(), self._build_info(self.s, prob=1.0)
 
     def step(self, action: int) -> tuple[int, float, bool, bool, dict[str, Any]]:
         action = int(action)
@@ -907,7 +1029,8 @@ class WarehouseRestockEnv(Env):
         prob, next_state, reward, terminated = transitions[i]
 
         # Update operational metrics
-        row, col, carrying, pallet_idxs, _, _, _ = self.decode(self.s)
+        prev_s = self.s
+        row, col, carrying, pallet_idxs, prev_box, _, _ = self.decode(self.s)
         if action <= 3 and carrying != -1:
             self.episode_metrics["travel_steps"] += 1
             if sum(self.pallet_configs[pallet_idxs[carrying]]) == 0:
@@ -928,11 +1051,26 @@ class WarehouseRestockEnv(Env):
                 self.episode_metrics["lookups_warehouse"] += 1
             else:
                 self.episode_metrics["lookups_staging"] += 1
+            if carrying == -1 and prev_box < self.num_shelves:
+                self._revealed_box = True
+            elif carrying != -1:
+                self._revealed_pallet = True
 
         self.s = next_state
         self.lastaction = action
         self.step_count += 1
         self._episode_reward += float(reward)
+
+        _, _, new_carrying, _, new_box, _, _ = self.decode(self.s)
+        if (
+            (self.ALLOCATE_OFFSET <= action < self.DISPATCH_OFFSET and next_state != prev_s)
+            or new_box != prev_box
+            or new_box >= self.num_shelves
+        ):
+            self._revealed_box = False
+        if new_carrying != carrying:
+            self._revealed_pallet = False
+
         truncated = (
             self.max_steps is not None
             and self.step_count >= self.max_steps
@@ -944,12 +1082,12 @@ class WarehouseRestockEnv(Env):
             if carrying != -1:
                 info["lookup_result"] = self.pallet_configs[pallet_idxs[carrying]]
             else:
-                info["lookup_result"] = info["current_box"]
+                info["lookup_result"] = None if new_box >= self.num_shelves else new_box
 
         if self.render_mode == "human":
             self.render()
 
-        return int(self.s), float(reward), bool(terminated), bool(truncated), info
+        return self._get_obs(), float(reward), bool(terminated), bool(truncated), info
 
     def action_name(self, action: int) -> str:
         """Return a human-readable name for an action index."""
