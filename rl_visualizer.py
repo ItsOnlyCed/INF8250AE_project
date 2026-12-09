@@ -99,6 +99,7 @@ class WarehouseVisualizer:
         self._pallet_raw: pygame.Surface | None = None
         self._crate_raw: pygame.Surface | None = None
         self._cone_img: pygame.Surface | None = None
+        self._worker_img: pygame.Surface | None = None
 
     def _compute_window_size(self, env: WarehouseRestockEnv) -> tuple[int, int]:
         grid_w = env.grid_cols * self.cell_size + 2 * self.margin
@@ -148,6 +149,10 @@ class WarehouseVisualizer:
         if cone is not None:
             cone_dim = int(self.cell_size * 0.54)
             self._cone_img = _scale_aspect(cone, cone_dim, cone_dim)
+        worker = load_png("worker.png")
+        if worker is not None:
+            worker_dim = int(self.cell_size * 0.68)
+            self._worker_img = _scale_aspect(worker, worker_dim, worker_dim)
 
     def _ensure_display(self, env: WarehouseRestockEnv) -> None:
         if not pygame.get_init():
@@ -496,6 +501,7 @@ class WarehouseVisualizer:
         carried_counts = (
             env.pallet_configs[pallet_idxs[carrying]] if carrying != -1 else None
         )
+        dyn_cell = env.dynamic_obstacle_pos(env.s)
 
         wall_touching = {cell for edge in env.wall_edges for cell in edge}
 
@@ -540,6 +546,18 @@ class WarehouseVisualizer:
                         pygame.draw.line(
                             surface, _AISLE_YELLOW, obs_rect.topleft, obs_rect.bottomright, 3
                         )
+
+                elif dyn_cell is not None and pos == dyn_cell:
+                    if self._worker_img is not None:
+                        w_rect = self._worker_img.get_rect(center=rect.center)
+                        surface.blit(self._worker_img, w_rect.topleft)
+                    else:
+                        cx, cy = rect.center
+                        r_cust = max(16, int(self.cell_size * 0.28))
+                        pygame.draw.circle(surface, (225, 29, 72), (cx, cy), r_cust)
+                        pygame.draw.circle(surface, _WHITE, (cx, cy), r_cust, width=2)
+                        cust_lbl = self._font_tiny.render("CUST", True, _WHITE)
+                        surface.blit(cust_lbl, cust_lbl.get_rect(center=(cx, cy)))
 
                 elif pos in env.shelf_locations:
                     s_idx = env.shelf_locations.index(pos)
@@ -676,6 +694,7 @@ class WarehouseVisualizer:
         self._pallet_raw = None
         self._crate_raw = None
         self._cone_img = None
+        self._worker_img = None
 
     def __enter__(self) -> WarehouseVisualizer:
         return self
