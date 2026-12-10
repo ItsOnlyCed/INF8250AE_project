@@ -102,6 +102,7 @@ class WarehouseRestockEnv(Env):
         num_pallets: int = 2,
         pallet_capacity: int = 2,
         shelf_locations: tuple[tuple[int, int], ...] = ((2, 0), (4, 4)),
+        shelf_sections: tuple[str, ...] | None = None,
         shelf_capacities: tuple[int, ...] | None = None,
         total_boxes: int = 3,
         box_distribution: tuple[float, ...] | None = None,
@@ -150,8 +151,30 @@ class WarehouseRestockEnv(Env):
         self.num_pallets = int(num_pallets)
         self.pallet_capacity = int(pallet_capacity)
         self.shelf_locations = tuple(tuple(loc) for loc in shelf_locations)
-        self.shelf_set = frozenset(self.shelf_locations)
         self.num_shelves = len(self.shelf_locations)
+        if shelf_sections is None:
+            self.shelf_sections = tuple(
+                f"Section {i + 1}" for i in range(self.num_shelves)
+            )
+        else:
+            if len(shelf_sections) != self.num_shelves:
+                raise ValueError(
+                    "shelf_sections length must match shelf_locations."
+                )
+
+            if any(
+                    not isinstance(section, str) or not section.strip()
+                    for section in shelf_sections
+            ):
+                raise ValueError(
+                    "Every shelf section must be a non-empty string."
+                )
+
+            self.shelf_sections = tuple(
+                section.strip() for section in shelf_sections
+            )
+        self.shelf_set = frozenset(self.shelf_locations)
+
         self.obstacles = frozenset(tuple(obs) for obs in obstacles)
         is_default_layout = (
             self.grid_rows == 7
@@ -284,8 +307,12 @@ class WarehouseRestockEnv(Env):
         self.DISPATCH_OFFSET = 4 + self.num_pallets
         self.ACTION_RESTOCK = 4 + 2 * self.num_pallets
         self.ACTION_DOCK = 4 + 2 * self.num_pallets + 1
-        self.ACTION_LOOKUP = 4 + 2 * self.num_pallets + 2
-        self.num_actions = 4 + 2 * self.num_pallets + 3
+        self.ACTION_LOOKUP_SECTION = 4 + 2 * self.num_pallets + 2
+        self.ACTION_LOOKUP_LOCATION = 4 + 2 * self.num_pallets + 3
+
+        self.ACTION_LOOKUP = self.ACTION_LOOKUP_LOCATION
+
+        self.num_actions = 4 + 2 * self.num_pallets + 4
 
         # Dynamic obstacle cells (walkable store cells r >= 1)
         if self.dynamic_obstacle_prob > 0.0:
@@ -846,8 +873,12 @@ class WarehouseRestockEnv(Env):
             )
             return [(1.0, ns, 0.0, False)]
 
-        # Lookup action: query delivery location (penalized in warehouse/store)
-        if action == self.ACTION_LOOKUP:
+        if action == self.ACTION_LOOKUP_SECTION:
+            return [(1.0, state, 0.0, False)]
+
+        # Exact-location lookup: reveals the precise shelf location.
+        # This retains the original location-dependent penalty.
+        if action == self.ACTION_LOOKUP_LOCATION:
             penalty = (
                 self.lookup_penalty_warehouse
                 if row >= 1
@@ -914,7 +945,8 @@ class WarehouseRestockEnv(Env):
             if (row, col) == self.dock_pos:
                 mask[self.ACTION_DOCK] = 1
 
-        mask[self.ACTION_LOOKUP] = 1
+        mask[self.ACTION_LOOKUP_SECTION] = 1
+        mask[self.ACTION_LOOKUP_LOCATION] = 1
         return mask
 
     def _get_obs(self) -> int:
@@ -1007,6 +1039,8 @@ class WarehouseRestockEnv(Env):
             "boxes_restocked": 0,
             "stocking_violations": 0,
             "pallet_violations": 0,
+            "lookups_section": 0,
+            "lookups_location": 0,
             "lookups_warehouse": 0,
             "lookups_staging": 0,
         }
@@ -1046,11 +1080,21 @@ class WarehouseRestockEnv(Env):
                 self.episode_metrics["stocking_violations"] += 1
         elif action == self.ACTION_DOCK and reward < 0:
             self.episode_metrics["pallet_violations"] += 1
-        elif action == self.ACTION_LOOKUP:
-            if row >= 1:
-                self.episode_metrics["lookups_warehouse"] += 1
+        elif action in (
+                self.ACTION_LOOKUP_SECTION,
+                self.ACTION_LOOKUP_LOCATION,
+            ):
+            if action == self.ACTION_LOOKUP_SECTION:
+                self.episode_metrics["lookups_section"] += 1
+
             else:
-                self.episode_metrics["lookups_staging"] += 1
+                self.episode_metrics["lookups_location"] += 1
+
+                if row >= 1:
+                    self.episode_metrics["lookups_warehouse"] += 1
+                else:
+                    self.episode_metrics["lookups_staging"] += 1
+
             if carrying == -1 and prev_box < self.num_shelves:
                 self._revealed_box = True
             elif carrying != -1:
@@ -1078,11 +1122,54 @@ class WarehouseRestockEnv(Env):
         )
 
         info = self._build_info(self.s, prob=prob)
-        if action == self.ACTION_LOOKUP:
-            if carrying != -1:
-                info["lookup_result"] = self.pallet_configs[pallet_idxs[carrying]]
+        if action == self.ACTION_LOOKUP_SECTION:
+            info["lookup_type"] = "section"
+
+            if carrying >= 0:
+                # Aggregate the number of boxes by section.
+                counts = self.pallet_configs[pallet_idxs[carrying]]
+
+                section_counts = {}
+
+                for i, count in enumerate(counts):
+                    if count > 0:
+                        section = self.shelf_sections[i]
+                        section_counts[section] = (
+                                section_counts.get(section, 0) + count
+                        )
+
+                info["lookup_result"] = section_counts
+
+            elif prev_box < self.num_shelves:
+                # Return the section of the incoming box.
+                info["lookup_result"] = self.shelf_sections[prev_box]
+
             else:
-                info["lookup_result"] = None if new_box >= self.num_shelves else new_box
+                info["lookup_result"] = None
+
+
+        elif action == self.ACTION_LOOKUP_LOCATION:
+            info["lookup_type"] = "exact_shelf_location"
+
+            if carrying >= 0:
+                # Return the number of boxes for each exact shelf.
+                counts = self.pallet_configs[pallet_idxs[carrying]]
+
+                location_counts = {}
+
+                for i, count in enumerate(counts):
+                    if count > 0:
+                        location = self.shelf_locations[i]
+                        location_counts[location] = count
+
+                info["lookup_result"] = location_counts
+
+            elif prev_box < self.num_shelves:
+                # Return the exact location of the incoming box.
+                info["lookup_result"] = self.shelf_locations[prev_box]
+
+            else:
+                info["lookup_result"] = None
 
         if self.render_mode == "human":
             self.render()
@@ -1107,8 +1194,10 @@ class WarehouseRestockEnv(Env):
             return "Restock"
         if action == self.ACTION_DOCK:
             return "Dock"
-        if action == self.ACTION_LOOKUP:
-            return "Lookup"
+        if action == self.ACTION_LOOKUP_SECTION:
+            return "Lookup_Section"
+        if action == self.ACTION_LOOKUP_LOCATION:
+            return "Lookup_Exact_Location"
         return f"Unknown({action})"
 
     def _get_visualizer(self) -> Any:
