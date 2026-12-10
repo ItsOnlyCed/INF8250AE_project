@@ -102,9 +102,10 @@ class WarehouseVisualizer:
         self._worker_img: pygame.Surface | None = None
 
     def _compute_window_size(self, env: WarehouseRestockEnv) -> tuple[int, int]:
-        grid_w = env.grid_cols * self.cell_size + 2 * self.margin
+        left_gutter = 76
+        grid_w = env.grid_cols * self.cell_size + left_gutter + self.margin
         grid_h = env.grid_rows * self.cell_size + 2 * self.margin
-        width = max(620, grid_w)
+        width = max(660, grid_w)
         height = grid_h + self.hud_height
         return width, height
 
@@ -271,27 +272,26 @@ class WarehouseVisualizer:
         dock_lbl = self._font_tiny.render("DOCK", True, _DOCK_BORDER)
         surface.blit(dock_lbl, (inner.left + 6, inner.top + 4))
 
+        if boxes_remaining > 0:
+            rem_lbl = self._font_tiny.render(f"+{boxes_remaining}", True, _TEXT_DARK)
+            surface.blit(rem_lbl, rem_lbl.get_rect(right=inner.right - 6, top=inner.top + 4))
+
         if current_box < num_shelves:
-            cur_rect = pygame.Rect(inner.left + 8, inner.top + 22, 32, 30)
+            cur_rect = pygame.Rect(inner.left + 6, inner.top + 21, 26, 24)
             self._draw_box_icon(surface, cur_rect, current_box, highlight=True)
             next_lbl = self._font_tiny.render("NEXT", True, _DOCK_BORDER)
             surface.blit(next_lbl, (cur_rect.left, cur_rect.bottom + 2))
         else:
             done_lbl = self._font_tiny.render("NO BOX", True, _TEXT_MUTED)
-            surface.blit(done_lbl, (inner.left + 8, inner.top + 28))
+            surface.blit(done_lbl, (inner.left + 6, inner.top + 28))
 
         if boxes_remaining > 0:
             shown = min(boxes_remaining, 4)
-            q_size = 17
+            q_size = 14
             for i in range(shown):
-                qx = inner.right - 24 - (i % 2) * (q_size + 2)
-                qy = inner.top + 22 + (i // 2) * (q_size + 2)
+                qx = inner.right - 20 - (i % 2) * (q_size + 2)
+                qy = inner.top + 21 + (i // 2) * (q_size + 2)
                 self._draw_box_icon(surface, pygame.Rect(qx, qy, q_size, q_size), None)
-            rem_lbl = self._font_tiny.render(f"+{boxes_remaining} left", True, _TEXT_DARK)
-            surface.blit(
-                rem_lbl,
-                rem_lbl.get_rect(right=inner.right - 6, bottom=inner.bottom - 4),
-            )
 
     def _draw_shelf_cell(
         self,
@@ -481,8 +481,9 @@ class WarehouseVisualizer:
         width, height = surface.get_size()
         surface.fill(_BG_COLOR)
 
+        left_gutter = 76
         grid_pixel_w = env.grid_cols * self.cell_size
-        offset_x = (width - grid_pixel_w) // 2
+        offset_x = left_gutter + max(0, (width - left_gutter - self.margin - grid_pixel_w) // 2)
         offset_y = self.margin
 
         (
@@ -585,11 +586,23 @@ class WarehouseVisualizer:
             surface, offset_x, offset_y + self.cell_size, grid_pixel_w
         )
 
-        # Staging / Store side labels
-        staging_lbl = self._font_tiny.render("STAGING", True, _TEXT_LIGHT)
-        surface.blit(staging_lbl, (6, offset_y + 6))
-        store_lbl = self._font_tiny.render("STORE", True, _TEXT_LIGHT)
-        surface.blit(store_lbl, (6, offset_y + self.cell_size + 6))
+        # Staging / Store side labels in left gutter (high-contrast pills, never overlapping grid)
+        gutter_cx = offset_x // 2
+        staging_lbl = self._font_tiny.render("STAGING", True, (147, 197, 253))
+        staging_pill = staging_lbl.get_rect(
+            center=(gutter_cx, offset_y + self.cell_size // 2)
+        ).inflate(12, 8)
+        pygame.draw.rect(surface, (30, 41, 59), staging_pill, border_radius=5)
+        pygame.draw.rect(surface, (59, 130, 246), staging_pill, width=1, border_radius=5)
+        surface.blit(staging_lbl, staging_lbl.get_rect(center=staging_pill.center))
+
+        store_lbl = self._font_tiny.render("STORE", True, (252, 211, 77))
+        store_pill = store_lbl.get_rect(
+            center=(gutter_cx, offset_y + self.cell_size + self.cell_size // 2)
+        ).inflate(12, 8)
+        pygame.draw.rect(surface, (30, 41, 59), store_pill, border_radius=5)
+        pygame.draw.rect(surface, (234, 179, 8), store_pill, width=1, border_radius=5)
+        surface.blit(store_lbl, store_lbl.get_rect(center=store_pill.center))
 
         # Draw directional forklift agent
         agent_cell = pygame.Rect(
