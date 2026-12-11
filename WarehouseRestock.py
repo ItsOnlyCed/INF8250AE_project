@@ -1113,7 +1113,7 @@ class WarehouseRestockEnv(Env):
 
     def _get_visualizer(self) -> Any:
         if self._visualizer is None:
-            from rl_visualizer import WarehouseVisualizer
+            from WarehouseVisualizer import WarehouseVisualizer
 
             self._visualizer = WarehouseVisualizer(fps=self.metadata["render_fps"])
         return self._visualizer

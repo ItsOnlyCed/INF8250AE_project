@@ -22,7 +22,7 @@ from typing import Any, Callable
 import numpy as np
 import pygame
 
-from rl_env import WarehouseRestockEnv
+from WarehouseRestock import WarehouseRestockEnv
 
 
 _IMAGES_DIR = Path(__file__).resolve().parent / "images"
