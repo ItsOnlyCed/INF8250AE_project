@@ -13,7 +13,6 @@ A Gymnasium-compatible reinforcement learning environment modeling a three-stage
 - **`main.ipynb`** — Experiments, baseline heuristics (Random, Greedy), tabular RL algorithms (Q-Learning, SARSA, Value Iteration), and evaluation plots.
 - **`images/`** — Top-down sprites used by the Pygame visualizer (forklift, pallets, crates, cones, worker).
 - **`results/`** — Saved experiment figures.
-- **`proposal/`** — Project proposal documents.
 
 ## Quick Start
 
